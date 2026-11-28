@@ -1,32 +1,32 @@
-﻿import { TACTICS, tacticById, recordTacticSelection } from './data.js';
+import { TACTICS, tacticById, recordTacticSelection } from './data.js';
 
 // ---------------------------------------------------------------------------
-// World units: 1 unit 竕・1.75 mm (dohyo radius 220 竕・385 mm). The game world is
-// time-scaled, so tyre grip is expressed directly as ﾎｼﾂｷg in units/sﾂｲ per unit mass.
-// Robot body is 100mm ﾃ・100mm square (exactly).
+// World units: 1 unit ≈ 1.75 mm (dohyo radius 220 ≈ 385 mm). The game world is
+// time-scaled, so tyre grip is expressed directly as μ·g in units/s² per unit mass.
+// Robot body is 100mm × 100mm square (exactly).
 // ---------------------------------------------------------------------------
 const ARENA_RADIUS = 220;
 const ROBOT_RADIUS = 32; // Exported for backward compatibility; actual shape is FOOTPRINT square
 // Exact: 100mm body / 2 = 50mm half-size / 1.75mm per unit = 28.571428... units
-// Using full precision to maintain exact 100mm ﾃ・100mm dimension.
+// Using full precision to maintain exact 100mm × 100mm dimension.
 // Rounded for readability: 28.57 (29 would give 101.5mm, deviating from spec).
 const ROBOT_HALF_SIZE = 28.57142857142857; // 50/1.75 exact; 28.57 is adequate approximation
 const MAX_SPEED = 142;
 const TURN_SPEED = 3.6;
 const DRIVE_ACCEL = 390;          // motor current limit (stall force per unit mass, both wheels)
-const MOTOR_GAIN = 4.5;           // slope of the DC-motor torque窶都peed line
+const MOTOR_GAIN = 4.5;           // slope of the DC-motor torque-speed line
 const WHEEL_HALF_TRACK = 15;      // wheel distance from the centre line
 const WHEEL_AXLE_X = 4;           // axle position along the body (local +x is forward)
-const BODY_INERTIA = 260;       // inertia for 100mmﾃ・00mm square robot (kgﾂｷmmﾂｲ 竊・unitsﾂｲ)
+const BODY_INERTIA = 260;       // inertia for 100mm × 100mm square robot (kg·mm² → units²)
 // Torque-speed balance settings per machine (0=torque focus, 100=speed focus)
 const TORQUE_SPEED_PRESET_MAX_SPEED = [136, 149.6, 170, 190.4, 204];
 const TORQUE_SPEED_PRESET_DRIVE_ACCEL = [537.5, 488.6, 430, 383.9, 358.3];
 const TORQUE_SPEED_POINTS_S = [0, 25, 50, 75, 100];
 // ---------------------------------------------------------------------------
 const CONTACT_SLOP = 0.32;
-const GRIP_ACCEL = 470;           // ﾎｼﾂｷg at static load (ﾎｼ = 1 竊・effective g = 470 units/sﾂｲ)
+const GRIP_ACCEL = 470;           // μ·g at static load (μ = 1 → effective g = 470 units/s²)
 const LATERAL_STIFFNESS = 0.9;    // share of lateral slip a gripping tyre cancels each step
-const BLADE_LIFT = 0.55;          // effective tanﾎｸ of a blade wedge that gets under the opponent
+const BLADE_LIFT = 0.55;          // effective tanθ of a blade wedge that gets under the opponent
 const ROLLING_DRAG = 0.28;
 const YAW_DRAG = 1.15;
 const cgHeightFactor = 0.02;       // ratio of CG height to wheel track width; determines load transfer per acceleration
@@ -54,7 +54,7 @@ const CG_POSITION_LONG_MM = 0; // longitudinal CG offset from center (positive =
 const CG_POSITION_LATERAL_MM = 0; // lateral CG offset from center (positive = right)
 const CG_HEIGHT_MM = 25; // CG height above ground level
 
-// Convert mm to game units (1 unit 竕・1.75 mm)
+// Convert mm to game units (1 unit ≈1.75 mm)
 const MM_PER_UNIT = 1.75;
 const BLADE_ANGLE = BLADE_ANGLE_FROM_GROUND * Math.PI / 180; // radians
 const BLADE_PITCH_FACTOR = 0.02; // pitch radians per unit of normal impulse * wedge difference
@@ -109,7 +109,7 @@ const toLocal = (unit, point) => { const f = forwardOf(unit); const s = sideOf(u
 
 // Convex footprint: the shallow forward shoulders and broad blade are part of the
 // collision shape, rather than an invisible circle around the robot's center.
-// Updated to 100mm ﾃ・100mm square: ~57 units wide/tall, half-size ~29 units.
+// Updated to 100mm × 100mm square: ~57 units wide/tall, half-size ~29 units.
 const FOOTPRINT = [
   { x: -ROBOT_HALF_SIZE, y: -ROBOT_HALF_SIZE }, { x: ROBOT_HALF_SIZE, y: -ROBOT_HALF_SIZE },
   { x: ROBOT_HALF_SIZE, y: ROBOT_HALF_SIZE }, { x: -ROBOT_HALF_SIZE, y: ROBOT_HALF_SIZE }
@@ -127,10 +127,10 @@ function robot(x, y, angle, color, accent, name, sprite) {
     // Body pitch and roll state
     pitch: 0, // forward/backward tilt (radians)
     pitchVelocity: 0, // pitch angular velocity (radians/s)
-    pitchAngularAcceleration: 0, // pitch angular acceleration (radians/sﾂｲ)
+    pitchAngularAcceleration: 0, // pitch angular acceleration (radians/s²)
     roll: 0, // left/right tilt (radians)
     rollVelocity: 0, // roll angular velocity (radians/s)
-    rollAngularAcceleration: 0, // roll angular acceleration (radians/sﾂｲ)
+    rollAngularAcceleration: 0, // roll angular acceleration (radians/s²)
     // Center of mass and contact tracking
     centerOfMass: { x: 0, y: 0 },
     contactPoint: { x: 0, y: 0 },
@@ -216,8 +216,8 @@ function steerLoad(unit, target, dt) { unit.loadFactor = ema(unit.loadFactor ?? 
 const NO_CONTACT = Object.freeze({ touching: false, force: 0, wedgePlayer: 0, wedgeAI: 0, normal: { x: 0, y: 0 }, point: null, penDepth: 0 });
 
 // Friction coefficient for robot-to-robot contact (lower than tire grip, surfaces are smoother)
-// 70% of tire-ground ﾎｼ (GRIP_ACCEL 竕・470), allowing sliding during push while transmitting significant force
-const ROBOT_CONTACT_FRICTION = 0.7; // 70% of tire ﾎｼ to allow some sliding during push
+// 70% of tire-ground μ (GRIP_ACCEL ≈ 470), allowing sliding during push while transmitting significant force
+const ROBOT_CONTACT_FRICTION = 0.7; // 70% of tire μ to allow some sliding during push
 
 // Penetration correction coefficient: how much of the overlap to correct each step
 // Smaller values = slower correction, larger values = more aggressive but risk unstable separation
@@ -232,7 +232,7 @@ export class BattleSimulation {
   static RECORDING_VERSION = 2;
   static DEFAULT_TIMESTEP = 1 / 120;
 
-  constructor(canvas, aiState, { onUpdate, onFinish, sprites = {}, random = null, setup = 'standard', torqueSpeed = 50 } = {}) {
+  constructor(canvas, aiState, { onUpdate, onFinish, sprites = {}, random = null, setup = 'standard', torqueSpeed = 50, aiTorqueSpeed = 50 } = {}) {
     this.canvas = canvas; this.ctx = canvas?.getContext?.('2d') || null; this.aiState = aiState;
     this.onUpdate = onUpdate; this.onFinish = onFinish; this.running = false; this.ended = false; this.paused = false;
     this.random = random;
@@ -241,17 +241,11 @@ export class BattleSimulation {
     this.usedTactics = new Set(); this.tacticHistory = []; this.tacticUsage = {}; this.input = { left: 0, right: 0 };
     this.width = 620; this.height = 620;
 
-    // Recording state
-    this.isRecording = false;
-    this.recordedFrames = [];
-    this.recordingStartTime = 0;
-    this.randomSeed = null;
-  }
-// Normalize torqueSpeed: clamp 0-100, handle NaN/Infinity/null
+    // Normalize torqueSpeed: clamp 0-100, handle NaN/Infinity/null
     // - 0 is a valid setting (torque-focused)
-    // - Infinity/NaN/null 竊・default 50
-    // - Out-of-range values 竊・clamped to 0-100
-    // - Numerical strings are converted; non-numerical 竊・50
+    // - Infinity/NaN/null → default 50
+    // - Out-of-range values → clamped to 0-100
+    // - Numerical strings are converted; non-numerical → 50
     if (torqueSpeed === null || torqueSpeed === undefined) {
       this.torqueSpeed = 50;
     } else if (Number.isFinite(torqueSpeed)) {
@@ -260,6 +254,22 @@ export class BattleSimulation {
       // NaN, Infinity, non-numeric string, etc.
       this.torqueSpeed = 50;
     }
+    // AI torqueSpeed: always use default, player-controllable setting is separate
+    if (aiTorqueSpeed === null || aiTorqueSpeed === undefined) {
+      this.aiTorqueSpeed = 50;
+    } else if (Number.isFinite(aiTorqueSpeed)) {
+      this.aiTorqueSpeed = Math.max(0, Math.min(100, aiTorqueSpeed));
+    } else {
+      // NaN, Infinity, non-numeric string, etc.
+      this.aiTorqueSpeed = 50;
+    }
+
+    // Recording state
+    this.isRecording = false;
+    this.recordedFrames = [];
+    this.recordingStartTime = 0;
+    this.randomSeed = null;
+
     const start = BattleSimulation.startPositions(setup, () => this.rand());
     this.player = robot(start.player.x, start.player.y, start.player.angle, '#ffb04a', '#fff2bf', 'YOU', sprites.player || null);
     this.ai = robot(start.ai.x, start.ai.y, start.ai.angle, '#52d6c5', '#d9fff7', 'KOMA', sprites.ai || null);
@@ -334,7 +344,7 @@ const yawPlayer = (rand() - 0.5) * 1.6; const yawAI = (rand() - 0.5) * 1.6;
 
     // Relative velocity: vB - vA (positive means moving apart along normal)
     const relNormalVelocity = (vB.x - vA.x) * normal.x + (vB.y - vA.y) * normal.y;
-    const tangent = { x: -normal.y, y: normal.x }; // 90ﾂｰ CCW from normal
+    const tangent = { x: -normal.y, y: normal.x }; // 90° CCW from normal
 
     const relTangentialVelocity = (vB.x - vA.x) * tangent.x + (vB.y - vA.y) * tangent.y;
 
@@ -352,7 +362,7 @@ const yawPlayer = (rand() - 0.5) * 1.6; const yawAI = (rand() - 0.5) * 1.6;
     const impulseIfApproaching = relNormalVelocity < 0 ? normalImpulse : 0;
 
     // --- Friction (tangential) impulse ---
-    // Coulomb friction: |J_t| <= ﾎｼ * |J_n|
+    // Coulomb friction: |J_t| <= μ * |J_n|
     // Use rotational effective mass for tangential direction too
     const crossrAt = rA.x * tangent.y - rA.y * tangent.x;
     const crossrBt = rB.x * tangent.y - rB.y * tangent.x;
@@ -492,10 +502,6 @@ const yawPlayer = (rand() - 0.5) * 1.6; const yawAI = (rand() - 0.5) * 1.6;
     this.frame = requestAnimationFrame((next) => this.loop(next));
   }
 
-  // Threshold for considering a robot "at the edge" based on footprint margin
-const EDGE_MARGIN_THRESHOLD = 5; // units; margin below this = at the edge
-
-// Advances one fixed step without rendering (used by tests and headless evaluation).
   step(dt = 1 / 120) {
     if (this.ended) return;
     if (this.countdown > 0) { this.countdown -= dt; return; }
@@ -586,94 +592,56 @@ const EDGE_MARGIN_THRESHOLD = 5; // units; margin below this = at the edge
     if (s.touching) return '接触中';
     return s.distance < 140 ? '接近' : '間合い';
   }
-    
-    
-    ;
-    
-    }
 
   update(dt) {
-    // Determine if robots are at/out of the dohyo boundary using footprint detection.
-// Uses the existing footprintMargin() which already transforms the robot's square
-// footprint into world coordinates and checks against ARENA_RADIUS.
-const playerMargin = this.footprintMargin(this.player);
-const aiMargin = this.footprintMargin(this.ai);
-const playerAtEdge = playerMargin < EDGE_MARGIN_THRESHOLD;
-const aiAtEdge = aiMargin < EDGE_MARGIN_THRESHOLD;
+    this.ensureRuntime();
+    this.aiDecisionTimer -= dt;
+    if (this.aiDecisionTimer <= 0) { this.selectTactic(false); this.aiDecisionTimer = 0.34 + this.rand() * 0.18; }
+    const aiControl = this.controlForTactic();
+    this.player.left = this.input.left; this.player.right = this.input.right;
+    this.ai.left = aiControl.left; this.ai.right = aiControl.right;
+    this.applyDrive(this.player, dt); this.applyDrive(this.ai, dt);
+    const touching = this.resolveRobotCollision(dt);
+    this.trackSituation(dt);
+    // Edge detection: update grounded states based on whether any footprint
+    // point is outside the arena radius. Wheels/blade outside the arena must
+    // not receive normal ground support.
+    const EDGE_MARGIN_THRESHOLD = 5;
+    const playerMargin = this.footprintMargin(this.player);
+    const aiMargin = this.footprintMargin(this.ai);
+    const playerFootprint = worldFootprint(this.player);
+    const aiFootprint = worldFootprint(this.ai);
+    const playerPointsOutside = playerFootprint.filter((p) => Math.hypot(p.x, p.y) > ARENA_RADIUS);
+    const aiPointsOutside = aiFootprint.filter((p) => Math.hypot(p.x, p.y) > ARENA_RADIUS);
+    this.playerLeftOutside = playerPointsOutside.some((p) => Math.abs(p.x) > Math.abs(p.y) || p.x > 0);
+    this.playerRightOutside = playerPointsOutside.some((p) => Math.abs(p.x) > Math.abs(p.y) || p.x < 0);
+    this.playerFrontOutside = playerPointsOutside.some((p) => Math.abs(p.y) > Math.abs(p.x) && p.y > 0);
+    this.playerRearOutside = playerPointsOutside.some((p) => Math.abs(p.y) > Math.abs(p.x) && p.y < 0);
+    this.aiLeftOutside = aiPointsOutside.some((p) => Math.abs(p.x) > Math.abs(p.y) || p.x > 0);
+    this.aiRightOutside = aiPointsOutside.some((p) => Math.abs(p.x) > Math.abs(p.y) || p.x < 0);
+    this.aiFrontOutside = aiPointsOutside.some((p) => Math.abs(p.y) > Math.abs(p.x) && p.y > 0);
+    this.aiRearOutside = aiPointsOutside.some((p) => Math.abs(p.y) > Math.abs(p.x) && p.y < 0);
 
-// Update grounded states based on boundary proximity.
-// Wheels/blade outside the arena must not receive normal ground support.
-// Compute per-support-region grounded status independently.
-{
-  const playerFootprint = worldFootprint(this.player);
-  const aiFootprint = worldFootprint(this.ai);
-  // Player grounded states: check each footprint point against arena radius
-  const playerPointsOutside = playerFootprint.filter((p) => Math.hypot(p.x, p.y) > ARENA_RADIUS);
-  const aiPointsOutside = aiFootprint.filter((p) => Math.hypot(p.x, p.y) > ARENA_RADIUS);
-  
-  // A support point is grounded only if it's inside the arena AND has sufficient load.
-  // For simplicity: if any footprint point is outside, that region loses ground contact.
-  // This is a per-region simplification; the actual model uses left/right/front checks.
-  this.playerLeftOutside = playerPointsOutside.some((p) => Math.abs(p.x) > Math.abs(p.y) || p.x > 0);
-  this.playerRightOutside = playerPointsOutside.some((p) => Math.abs(p.x) > Math.abs(p.y) || p.x < 0);
-  this.playerFrontOutside = playerPointsOutside.some((p) => Math.abs(p.y) > Math.abs(p.x) && p.y > 0);
-  this.playerRearOutside = playerPointsOutside.some((p) => Math.abs(p.y) > Math.abs(p.x) && p.y < 0);
-  
-  const aiFootprintOutside = aiPointsOutside.some((p) => Math.hypot(p.x, p.y) > ARENA_RADIUS);
-  const aiPointsOut = aiFootprint.filter((p) => Math.hypot(p.x, p.y) > ARENA_RADIUS);
-  this.aiLeftOutside = aiPointsOut.some((p) => Math.abs(p.x) > Math.abs(p.y) || p.x > 0);
-  this.aiRightOutside = aiPointsOut.some((p) => Math.abs(p.x) > Math.abs(p.y) || p.x < 0);
-  this.aiFrontOutside = aiPointsOut.some((p) => Math.abs(p.y) > Math.abs(p.x) && p.y > 0);
-  this.aiRearOutside = aiPointsOut.some((p) => Math.abs(p.y) > Math.abs(p.x) && p.y < 0);
-}
+    // Update chassis support: wheels/blade outside arena lose ground contact.
+    if (this.playerLeftOutside) this.player.leftGrounded = false;
+    else if (this.player.leftGrounded === false && !this.playerLeftOutside) this.player.leftGrounded = true;
+    if (this.playerRightOutside) this.player.rightGrounded = false;
+    else if (this.player.rightGrounded === false && !this.playerRightOutside) this.player.rightGrounded = true;
+    if (this.playerFrontOutside) this.player.frontGrounded = false;
+    else if (this.player.frontGrounded === false && !this.playerFrontOutside) this.player.frontGrounded = true;
+    if (this.aiLeftOutside) this.ai.leftGrounded = false;
+    else if (this.ai.leftGrounded === false && !this.aiLeftOutside) this.ai.leftGrounded = true;
+    if (this.aiRightOutside) this.ai.rightGrounded = false;
+    else if (this.ai.rightGrounded === false && !this.aiRightOutside) this.ai.rightGrounded = true;
+    if (this.aiFrontOutside) this.ai.frontGrounded = false;
+    else if (this.ai.frontGrounded === false && !this.aiFrontOutside) this.ai.frontGrounded = true;
+    // Fallen detection: disable driving if significantly over the edge.
+    const playerFallen = playerMargin < -5;
+    const aiFallen = aiMargin < -5;
+    if (playerFallen) { this.player.left = 0; this.player.right = 0; }
+    if (aiFallen) { this.ai.left = 0; this.ai.right = 0; }
 
-// Update chassis support: wheels/blade outside arena lose ground contact.
-// Use the existing leftGrounded/rightGrounded/frontGrounded but override when outside.
-{
-  // Player: if a wheel/blade region is outside the arena, force that region ungrounded.
-  // The existing model checks leftGrounded/rightGrounded/frontGrounded in applyDrive.
-  if (this.playerLeftOutside) this.player.leftGrounded = false;
-  else if (this.player.leftGrounded === false && !this.playerLeftOutside) this.player.leftGrounded = true; // restore if back inside
-  if (this.playerRightOutside) this.player.rightGrounded = false;
-  else if (this.player.rightGrounded === false && !this.playerRightOutside) this.player.rightGrounded = true;
-  if (this.playerFrontOutside) this.player.frontGrounded = false;
-  else if (this.player.frontGrounded === false && !this.playerFrontOutside) this.player.frontGrounded = true;
-  
-  // AI: same logic.
-  if (this.aiLeftOutside) this.ai.leftGrounded = false;
-  else if (this.ai.leftGrounded === false && !this.aiLeftOutside) this.ai.leftGrounded = true;
-  if (this.aiRightOutside) this.ai.rightGrounded = false;
-  else if (this.ai.rightGrounded === false && !this.aiRightOutside) this.ai.rightGrounded = true;
-  if (this.aiFrontOutside) this.ai.frontGrounded = false;
-  else if (this.ai.frontGrounded === false && !this.aiFrontOutside) this.ai.frontGrounded = true;
-}
-
-// Determine if robots are at/out of the dohyo boundary using footprint detection.
-const playerMargin = this.footprintMargin(this.player);
-const aiMargin = this.footprintMargin(this.ai);
-const playerAtEdge = playerMargin < EDGE_MARGIN_THRESHOLD;
-const aiAtEdge = aiMargin < EDGE_MARGIN_THRESHOLD;
-
-// Determine if robots have lost enough support to fall.
-// A robot is considered "fallen" if it has lost too many support points.
-// Use the existing footprintMargin to check this.
-const playerFallen = playerMargin < -5;  // margin negative = significantly over the edge
-const aiFallen = aiMargin < -5;
-
-// If a robot is fallen, disable driving.
-// If only at the edge, driving is still possible but with reduced support.
-if (playerFallen) {
-  this.player.left = 0; this.player.right = 0;
-}
-if (aiFallen) {
-  this.ai.left = 0; this.ai.right = 0;
-}
-
-// Determine if robots are at/out of the dohyo boundary using footprint detection.
-const playerMargin = this.footprintMargin(this.player);
-const aiMargin = this.footprintMargin(this.ai);
-const playerAtEdge = playerMargin < EDGE_MARGIN_THRESHOLD;
-const aiAtEdge = aiMargin < EDGE_MARGIN_THRESHOLD;
+    if (this.tacticId) {
       this.tacticUsage ||= {};
       const usage = this.tacticUsage[this.tacticId] || this.createTacticUsage();
       usage.selectedSeconds += dt;
@@ -697,13 +665,12 @@ const aiAtEdge = aiMargin < EDGE_MARGIN_THRESHOLD;
     const playerOut = this.isOut(this.player); const aiOut = this.isOut(this.ai);
     if (playerOut || aiOut) {
       const winner = playerOut && aiOut ? 'draw' : playerOut ? 'ai' : 'player';
-      this.finish(winner, winner === 'draw' ? '荳｡讖滉ｽ薙′蝣ｴ螟・ : '蝨滉ｿｵ螟悶∈謚ｼ縺怜・縺・, { aiOut, playerOut });
+      this.finish(winner, winner === 'draw' ? '両機体が場外' : '土俵外へ押し出し', { aiOut, playerOut });
     } else if (this.time > 58) {
       const playerCenter = Math.hypot(this.player.x, this.player.y); const aiCenter = Math.hypot(this.ai.x, this.ai.y);
       const winner = Math.abs(playerCenter - aiCenter) < 8 ? 'draw' : playerCenter < aiCenter ? 'player' : 'ai';
-      this.finish(winner, '譎る俣蛻・ｌ繝ｻ荳ｭ蠢・ｷ晞屬蛻､螳・);
+      this.finish(winner, '時間切れ・中心距離判定');
     }
-  }
 
   // Continuous state the AI reads: contact pressure in its own body frame, the
   // frontal push contest, opponent style samples and the opening move.
@@ -731,7 +698,7 @@ const aiAtEdge = aiMargin < EDGE_MARGIN_THRESHOLD;
     // Losing a shove = being driven backward, or being moved toward the rim while
     // the blades are locked and the AI is pushing.
     const outward = this.radialOutwardSpeed(ai);
-    // Moving toward the rim only counts when the AI is not advancing 窶・when it drives
+    // Moving toward the rim only counts when the AI is not advancing °when it drives
     // the opponent out, it naturally travels outward too.
     const lossSignal = Math.max(0, -vLong, vLong < 4 ? outward * 0.8 : 0);
     this.frontalLoss = ema(this.frontalLoss, frontal && pushingForward ? lossSignal : 0, dt, frontal ? 0.18 : 0.4);
@@ -895,7 +862,7 @@ const staticRightBias = 1 - staticLeftBias;
 const baseLoad = mass / 2;
 
 // Pitch load transfer: pitch angle creates front/rear load shift
-// Lever arm is CG height 窶・higher CG = more transfer for same pitch angle
+// Lever arm is CG height °higher CG = more transfer for same pitch angle
 const pitchLoadEffect = unit.pitch * mass * (cgH / (TRACK_WIDTH / 2 + cgH + 1e-3));
 const frontLoad = baseLoad + pitchLoadEffect;
 const rearLoad = baseLoad - pitchLoadEffect;
@@ -932,7 +899,7 @@ const latAccel = axleLateral * LATERAL_STIFFNESS / (mass * dt + 1e-3); // approx
 const rollLoadEffect = unit.roll * mass * (cgH / (TRACK_WIDTH / 2 + cgH + 1e-3)) + latAccel * cgH / (TRACK_WIDTH / 2 + 1e-3);
 
 // Apply roll-based load: left/right split
-// Positive roll tilts robot left 竊・left wheels unload, right wheels load (or vice depending on convention)
+// Positive roll tilts robot left left wheels unload, right wheels load (or vice depending on convention)
 // Convention: roll > 0 means top of robot tilts toward positive side (right = positive side)
 // Since sideOf() gives robot's RIGHT side, positive roll should lift left wheel
 const rollTransfer = rollLoadEffect;
@@ -996,10 +963,10 @@ unit.rightWheel.load = actualRightLoad;
 unit.leftWheel.slip = Math.abs(leftMotorForce) > maxFrictionLeft ? 1 : 0;
 unit.rightWheel.slip = Math.abs(rightMotorForce) > maxFrictionRight ? 1 : 0;
 
-// Per-wheel: lateral force after enforcing the friction circle (longitudinal + lateral must satisfy ﾎｼﾂｲNﾂｲ 竕･ F_longﾂｲ + F_latﾂｲ)
+// Per-wheel: lateral force after enforcing the friction circle (longitudinal + lateral must satisfy ﾎｼμNμ 竕･ F_longμ + F_latμ)
 // Available lateral grip after accounting for longitudinal force on each wheel
 const lateralAvailableLeft = Math.sqrt(Math.max(0, maxFrictionLeft ** 2 - leftMotorForceClamped ** 2));
-const lateralAvailableRight = Math.sqrt(Math.max(0, maxFrictionRight ** 2 - rightMotorForceClamped ** 2);
+const lateralAvailableRight = Math.sqrt(Math.max(0, maxFrictionRight ** 2 - rightMotorForceClamped ** 2));
 
 // Lateral velocity at each contact point, including chassis yaw velocity
 const axleLateral = dot(velocity, side) + unit.omega * WHEEL_AXLE_X;
@@ -1046,8 +1013,8 @@ unit.pitch = clamp(unit.pitch, -Math.PI / 2, Math.PI / 2); // allow full flip ra
 // If left wheel drives harder than right, robot yaws right (clockwise, negative omega)
 // Yaw torque = track_width * (F_right - F_left) / 2 ... hmm, need to get sign right
 // Actually: tau = WHEEL_HALF_TRACK * (rightLongitudinalForce - leftLongitudinalForce)
-// If leftForce > rightForce: tau < 0 竊・clockwise 竊・yaw right 笨・
-// If rightForce > leftForce: tau > 0 竊・counter-clockwise 竊・yaw left 笨・
+// If leftForce > rightForce: tau < 0 clockwise yaw right 笨・
+// If rightForce > leftForce: tau > 0 counter-clockwise yaw left 笨・
 const yawTorque = WHEEL_HALF_TRACK * (rightMotorForceClamped - leftMotorForceClamped);
 unit.omega += yawTorque / inertia * dt;
 
@@ -1390,7 +1357,7 @@ if (unit.contactForce > 5 && unit.contactPoint) {
       const executed = usage.selectedSeconds >= minExecutionSeconds && score > 0;
       const opponentPushed = (usage.startOpponentMargin ?? 0) - (usage.endOpponentMargin ?? usage.startOpponentMargin ?? 0);
       const selfLost = (usage.startSelfMargin ?? 0) - (usage.endSelfMargin ?? usage.startSelfMargin ?? 0);
-      // Intermediate objective of each tactic 窶・tracked separately from the match result.
+      // Intermediate objective of each tactic °tracked separately from the match result.
       let objective = null;
       if (tacticId === 'escape') objective = null; // evaluated by recordEscapeOutcome
       else if (tacticId === 'pivot') objective = usage.startedUnderPressure ? Boolean(usage.recovered) : null;
@@ -1564,21 +1531,21 @@ if (unit.contactForce > 5 && unit.contactPoint) {
       } else if (Math.abs(error) > 0.55) { target = { x: player.x, y: player.y }; drive = 0.2; turnScale = 1.45; }
       else { target = s.predicted || { x: player.x, y: player.y }; drive = 0.9; turnScale = 1.1; }
     } else if (this.tacticId === 'sidestep') {
-      // Lost head-on shove: yaw ~65ﾂｰ off the opponent's line toward the centre side and
+      // Lost head-on shove: yaw ~65° off the opponent's line toward the centre side and
       // slide along its blade so its push glances off, then hit its flank behind the blade.
       const inward = norm({ x: -ai.x, y: -ai.y }); const baseHeading = Math.atan2(toPlayer.y, toPlayer.x);
       if (latch.sideSign === undefined) {
         const plus = { x: Math.cos(baseHeading + 1.15), y: Math.sin(baseHeading + 1.15) }; const minus = { x: Math.cos(baseHeading - 1.15), y: Math.sin(baseHeading - 1.15) };
         const inwardSign = dot(plus, inward) >= dot(minus, inward) ? 1 : -1;
         // Pushed on a blade corner: yaw the way the shove already turns the chassis so
-        // the opponent's blade slides off that corner 窶・unless that faces the rim.
+        // the opponent's blade slides off that corner °unless that faces the rim.
         const cornerY = s.contactLocal?.y ?? 0;
         const torqueSign = Math.abs(cornerY) > 6 ? Math.sign(cornerY) : 0;
         latch.sideSign = torqueSign && (torqueSign === inwardSign || s.selfMargin > 70) ? torqueSign : inwardSign;
       }
       const releasePhase = executionTime * (0.5 - (tactic.params.turnBias - 0.62) * 0.25);
       if (phase < Math.min(releasePhase, 0.4)) {
-        // Spin the blade to ~65ﾂｰ off the shove line almost in place: beyond the contact
+        // Spin the blade to ~65° off the shove line almost in place: beyond the contact
         // friction angle the opponent's blade slides off ours and its own drive carries
         // it past, leaving its side next to the AI.
         direct = this.steerHeading(baseHeading + latch.sideSign * 1.15, -0.05 + tactic.params.aggression * 0.08, 2.6 * clamp(1 + (tactic.params.turnBias - 0.62) * 0.5, 0.8, 1.2));
@@ -1605,7 +1572,7 @@ if (unit.contactForce > 5 && unit.contactPoint) {
     this.squaringUp = false;
     // Finishing phase shared by the attacking tactics: once the blade is on the
     // opponent's side/back (or it is being driven backward head-on), stop circling and
-    // drive through it toward the nearest edge 窶・the shortest way to push it out.
+    // drive through it toward the nearest edge °the shortest way to push it out.
     const attacking = ['direct', 'zigzag', 'flank', 'diagonal', 'doubleZigzag', 'counter', 'sidestep'].includes(this.tacticId);
     const winningFront = s.frontalContest && dot({ x: player.vx, y: player.vy }, toPlayer) > 12;
     // Blade-to-blade: an attacking tactic shoves at full power, squared up.

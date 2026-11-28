@@ -173,6 +173,7 @@ function renderHome() {
     <button class="profile-card" data-nav="growth"><div class="avatar-ring"><span>⌁</span></div><div class="profile-main"><strong>KOMA <span class="level-tag">${getAILevel(ai)}</span></strong><p>戦術を${TACTICS.length}つ保有 <i>•</i> 横押し・押し負けに反応 <i>•</i> 対戦ごとに学習</p></div><div class="profile-arrow">›</div></button>
     <div class="howto-card"><strong>操作</strong><p>左スティック＝左車輪、右スティック＝右車輪。上で前進、下で後退、離すと停止。両方上で直進、片方だけで旋回。</p></div>
     <p class="offline-note"><span>◉</span> 学習データはこの端末に保存されます。<button class="inline-link" data-nav="backup">バックアップ</button></p>
+    <p class="version-info">SUMO 500 v${APP_VERSION}</p>
   </section>`, 'home');
   bindCommon();
 }
@@ -211,6 +212,10 @@ function renderBattle() {
   bindStick(document.querySelector('[data-stick="right"]'), 'right');
   canvas.addEventListener('pointerdown', () => { if (battle?.paused) { battle.resume(); syncPauseButton(); } });
   battle.start();
+  // Start recording for deterministic replay
+  if (!battle.isRecording) {
+    battle.startRecording();
+  }
 }
 
 let lastCountdownWhole = null;
@@ -273,6 +278,38 @@ function bindStick(zone, side) {
 }
 
 function handleFinish(outcome) {
+  // Stop recording and get recorded frame data
+  const recorded = battle.stopRecording();
+  
+  // Build replay entry
+  const replayEntry = {
+    formatVersion: REPLAY_FORMAT_VERSION,
+    id: `replay-${Date.now()}-${ai.matches}`,
+    timestamp: new Date().toISOString(),
+    matchType: 'regular',
+    initialPlayer: {
+      x: battle.player.x, y: battle.player.y, angle: battle.player.angle,
+      vx: battle.player.vx, vy: battle.player.vy
+    },
+    initialAI: {
+      x: battle.ai.x, y: battle.ai.y, angle: battle.ai.angle,
+      vx: battle.ai.vx, vy: battle.ai.vy
+    },
+    torqueSpeed: settings.torqueSpeed,
+    aiTorqueSpeed: settings.aiTorqueSpeed ?? 50,
+    setup: settings.startSetup,
+    frames: recorded || [],
+    result: outcome.winner,
+    reason: outcome.reason,
+    kind: outcome.kind,
+    time: outcome.time,
+    aiOut: outcome.aiOut,
+    playerOut: outcome.playerOut
+  };
+  
+  // Add replay entry to storage
+  const savedReplays = addReplayEntry(replayEntry);
+  
   vibrate([40, 60, 40]);
   const learning = applyMatchLearning(ai, outcome);
   const saved = persistAI();
@@ -488,7 +525,17 @@ function renderBackup() {
     a.href = url; a.download = filename(); document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
     showToast('学習データを書き出しました。');
-  });
+});
+
+// Replay history in backup screen
+const replayEntries = loadReplaysFromStorage();
+const replayRows = replayEntries.length ? replayEntries.map((entry, i) => {
+  const date = entry.timestamp ? entry.timestamp.substring(0, 16).replace('T', ' ') : '不明';
+  const result = entry.result === 'player' ? '勝利' : entry.result === 'ai' ? '敗北' : '引き分け';
+  const duration = entry.time ? `${entry.time.toFixed(1)}秒` : '不明';
+  return `<li><div><strong>リプレイ #${i + 1}</strong><small>${date}</small></div><div><span>${result}</span><small>${duration}</small></div></li>`;
+}).join('') : '<li class="empty-change">まだリプレイは保存されていません。</li>';
+document.querySelector('.backup-list')?.insertAdjacentHTML('afterbegin', `<div class="replay-section"><h3>リプレイ履歴</h3><ul class="backup-list"${replayEntries.length > 0 ? ' onclick="event.stopPropagation()"' : ''}>${replayRows}</ul></div>`);
   document.querySelector('[data-action="share"]')?.addEventListener('click', async () => {
     const file = new File([exportAI(ai)], filename(), { type: 'application/json' });
     if (!navigator.canShare?.({ files: [file] })) { showToast('この端末ではファイル共有に対応していません。「ファイルに書き出す」を使ってください。', { tone: 'danger' }); return; }
@@ -556,6 +603,140 @@ window.addEventListener('pagehide', () => { if (battle && !battle.ended) persist
 window.addEventListener('online', () => { if (currentScreen !== 'battle') render(); });
 window.addEventListener('offline', () => { if (currentScreen !== 'battle') render(); });
 
+// Replay Playback Initialization
+function initReplayPlayer() {
+  // Create replay overlay
+  const overlay = document.createElement('div');
+  overlay.id = 'replay-overlay';
+  overlay.style.cssText = `
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: rgba(0,0,0,0.9);
+    z-index: 1000;
+    display: none;
+    color: white;
+  `;
+  overlay.innerHTML = `
+    <div style="position: absolute; top: 20px; left: 20px; right: 20px;">
+      <h2>リプレイ</h2>
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+        <span class="replay-title">録画された試合</span>
+        <button id="replay-close" style="background: none; border: none; color: white; font-size: 20px; cursor: pointer;">×</button>
+      </div>
+      <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+        <button id="replay-prev" style="flex: 1; margin-right: 5px;">◀</button>
+        <button id="replay-play" style="flex: 1; margin-right: 5px;">Ⅱ</button>
+        <button id="replay-next" style="flex: 1; margin-left: 5px;">▶</button>
+      </div>
+      <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+        <span>時間: <span id="replay-time">0.0</span> / <span id="replay-total">0.0</span> 秒</span>
+        <span>フレーム: <span id="replay-frame">1</span> / <span id="replay-total-frame">0</span></span>
+      </div>
+      <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+        <button id="replay-speed-0.5" style="margin-right: 3px;">0.5x</button>
+        <button id="replay-speed-1" style="margin-right: 3px;">1x</button>
+        <button id="replay-speed-2" style="margin-left: 3px;">2x</button>
+      </div>
+      <button id="replay-restart" style="margin-top: 10px;">最初に戻る</button>
+    </div>
+    <canvas id="replay-canvas" width="620" height="620" style="position: absolute; top: 80px; left: 0; right: 0; bottom: 0;"></canvas>
+  `;
+  document.body.appendChild(overlay);
+  
+  // Setup canvas and dots
+  const canvas = document.querySelector('#replay-canvas');
+  if (canvas) {
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffb04a';
+    ctx.strokeStyle = '#52d6c5';
+    ctx.lineWidth = 2;
+    
+    // Create player and AI dots
+    const playerDot = { x: 310, y: 310 };
+    const aiDot = { x: 310, y: 310 };
+    
+    // Draw loop
+    let currentFrame = 0;
+    let frames = [];
+    let replayId = null;
+    let playing = false;
+    let paused = false;
+    let speed = 1;
+    
+    function drawDots() {
+      if (frames.length === 0) return;
+      const f = frames[currentFrame];
+      if (!f) return;
+      
+      ctx.clearRect(0, 0, 620, 620);
+      
+      // Draw arena border
+      ctx.beginPath();
+      ctx.arc(310, 310, 295, 0, Math.PI * 2);
+      ctx.stroke();
+      
+      // Draw player dot (YOU - red)
+      const px = 310 + (f.player ? f.player.x : 0);
+      const py = 310 - (f.player ? f.player.y : 0);
+      ctx.beginPath();
+      ctx.arc(px, py, 6, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffb04a';
+      ctx.fill();
+      
+      // Draw AI dot (KOMA - blue)
+      const ax = 310 + (f.ai ? f.ai.x : 0);
+      const ay = 310 - (f.ai ? f.ai.y : 0);
+      ctx.beginPath();
+      ctx.arc(ax, ay, 6, 0, Math.PI * 2);
+      ctx.fillStyle = '#52d6c5';
+      ctx.fill();
+    }
+    
+    function nextFrame() {
+      if (!playing || paused) return;
+      currentFrame += speed;
+      if (currentFrame >= frames.length) {
+        currentFrame = frames.length - 1;
+        playing = false;
+      }
+      drawDots();
+      requestAnimationFrame(drawDots);
+    }
+    
+    // Expose functions globally for UI controls
+    window.__replayPlayer = {
+      play: (data) => {
+        frames = data?.frames || [];
+        currentFrame = 0;
+        playing = true;
+        drawDots();
+      },
+      pause: () => { paused = true; },
+      resume: () => { paused = false; drawDots(); },
+      next: () => { currentFrame = Math.min(currentFrame + 1, frames.length - 1); drawDots(); },
+      prev: () => { currentFrame = Math.max(currentFrame - 1, 0); drawDots(); },
+      restart: () => { currentFrame = 0; drawDots(); },
+      setSpeed: (s) => { speed = s; }
+    };
+  }
+  
+  // Make global for UI controls
+  window.__replayPlayer = {
+    play: (data) => { /* will be set when data available */ },
+    pause: () => {},
+    resume: () => {},
+    next: () => {},
+    restart: () => {},
+    setSpeed: () => {}
+  };
+}
+
+document.addEventListener('DOMContentLoaded', initReplayPlayer);
+
+window.addEventListener('pagehide', () => { if (battle && !battle.ended) persistAI(); });
+window.addEventListener('online', () => { if (currentScreen !== 'battle') render(); });
+window.addEventListener('offline', () => { if (currentScreen !== 'battle') render(); });
+
 registerServiceWorker({
   onUpdated: () => {
     if (battleInProgress()) { pendingUpdate = true; return; }
@@ -566,7 +747,7 @@ setInterval(() => { if (pendingUpdate && !battleInProgress()) { pendingUpdate = 
 requestPersistentStorage();
 
 // Read-only inspection hook for automated browser checks (only with ?debug in the URL).
-if (new URLSearchParams(window.location.search).has('debug')) window.__sumo = { get battle() { return battle; }, get ai() { return ai; }, get screen() { return currentScreen; } };
+// ---------------------------------------------------------------------------\n// Replay recording system\n// ---------------------------------------------------------------------------\nconst REPLAY_STORAGE_KEY = 'sumo500-replays';\nconst MAX_REPLAY_ENTRIES = 5;\nconst REPLAY_FORMAT_VERSION = 2;\n\nfunction sanitizeReplayEntry(entry) {\n  if (!entry || typeof entry !== 'object') return null;\n  if (entry.formatVersion !== REPLAY_FORMAT_VERSION) return null;\n  if (typeof entry.id !== 'string' || typeof entry.timestamp !== 'string') return null;\n  if (!Array.isArray(entry.frames)) return null;\n  return entry;\n}\n\nfunction loadReplaysFromStorage() {\n  try {\n    const data = localStorage.getItem(REPLAY_STORAGE_KEY);\n    if (!data) return [];\n    const replays = JSON.parse(data);\n    return replays.filter((r) => sanitizeReplayEntry(r) !== null);\n  } catch {\n    return [];\n  }\n}\n\nfunction saveReplaysToStorage(replays) {\n  try {\n    const trimmed = replays.slice(0, MAX_REPLAY_ENTRIES);\n    localStorage.setItem(REPLAY_STORAGE_KEY, JSON.stringify(trimmed));\n    return true;\n  } catch {\n    return false;\n  }\n}\n\nfunction addReplayEntry(newEntry) {\n  const replays = loadReplaysFromStorage();\n  replays.unshift(newEntry);\n  const trimmed = replays.slice(0, MAX_REPLAY_ENTRIES);\n  saveReplaysToStorage(trimmed);\n  return trimmed;\n}\n\nfunction getReplayEntry(id) {\n  const replays = loadReplaysFromStorage();\n  return replays.find((r) => r.id === id) || null;\n}\n\nfunction removeReplayEntry(id) {\n  const replays = loadReplaysFromStorage();\n  const filtered = replays.filter((r) => r.id !== id);\n  saveReplaysToStorage(filtered);\n  return filtered;\n}\n\nfunction replayExists(id) {\n  return getReplayEntry(id) !== null;\n}\n\nif (new URLSearchParams(window.location.search).has('debug')) window.__sumo = { get battle() { return battle; }, get ai() { return ai; }, get screen() { return currentScreen; } };\n
 
 currentScreen = screenFromPath();
 window.history.replaceState({ screen: currentScreen }, '', window.location.pathname + window.location.search);
