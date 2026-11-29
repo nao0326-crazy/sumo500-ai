@@ -12,7 +12,7 @@
     "eval": "node scripts/headless-eval.mjs 30 --learning"
   },
   "devDependencies": {
-    "vite": "^5.2.0"
+    "vite": "6.1.0"
   },
   "engines": {
     "node": ">=18"
