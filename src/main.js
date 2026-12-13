@@ -9,6 +9,7 @@ import {
 } from './data.js';
 import { loadSettings, saveSettings, shapeStick, TORQUE_SPEED_PRESETS } from './settings.js';
 import { checkForUpdate, pwaState, registerServiceWorker, requestPersistentStorage, storageStatus } from './pwa.js';
+import { openFeedbackDialog } from './feedback.js';
 
 const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev';
 const RESULT_KEY = 'sumo500-last-result';
@@ -135,7 +136,7 @@ function shell(content, active = currentScreen) {
   return `<div class="app-shell ${active === 'battle' ? 'battle-mode' : ''}">
     <header class="topbar">
       <button class="brand-button" data-nav="home" aria-label="ホームへ戻る"><span class="brand-mark">S</span><span><strong>SUMO</strong> <em>500</em></span></button>
-      <div class="topbar-right"><span class="status-dot ${saveFailed ? 'warn' : ''}"></span><span class="status-label">${saveFailed ? 'SAVE ERROR' : navigator.onLine === false ? 'OFFLINE' : 'LOCAL'}</span><button class="icon-button" data-nav="settings" aria-label="設定">⚙</button></div>
+      <div class="topbar-right"><span class="status-dot ${saveFailed ? 'warn' : ''}"></span><span class="status-label">${saveFailed ? 'SAVE ERROR' : navigator.onLine === false ? 'OFFLINE' : 'LOCAL'}</span><button class="feedback-open-button" data-action="open-feedback" aria-label="意見・不具合を送る">✉ <span>意見</span></button><button class="icon-button" data-nav="settings" aria-label="設定">⚙</button></div>
     </header>
     <main class="main-content">${content}</main>
     <nav class="bottom-nav" aria-label="メインナビゲーション">
@@ -583,6 +584,19 @@ document.querySelector('.backup-list')?.insertAdjacentHTML('afterbegin', `<div c
 // ---------------------------------------------------------------------------
 function bindCommon() {
   document.querySelectorAll('[data-nav]').forEach((button) => button.addEventListener('click', () => navigate(button.dataset.nav)));
+  document.querySelectorAll('[data-action="open-feedback"]').forEach((button) => button.addEventListener('click', async () => {
+    const resumeAfterFeedback = battleInProgress() && !battle.paused;
+    if (resumeAfterFeedback) {
+      battle.pause();
+      resetStickVisuals();
+      syncPauseButton();
+    }
+    await openFeedbackDialog({ appVersion: APP_VERSION });
+    if (resumeAfterFeedback && battleInProgress() && battle.paused) {
+      battle.resume();
+      syncPauseButton();
+    }
+  }));
   document.querySelectorAll('[data-action="start-battle"]').forEach((button) => button.addEventListener('click', () => { if (currentScreen !== 'battle') { result = null; navigate('battle'); } }));
   document.querySelectorAll('[data-action="rematch"]').forEach((button) => button.addEventListener('click', () => { result = null; navigate('battle', { replace: true }); }));
   document.querySelectorAll('[data-action="leave-battle"]').forEach((button) => button.addEventListener('click', () => navigate('home')));
